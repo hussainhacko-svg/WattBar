@@ -75,6 +75,20 @@ public final class BatteryReader {
             }
         }
 
+        return Self.parseDetailedReading(
+            props: props,
+            liveSMC: liveSMC,
+            useInstantCurrent: useInstantCurrent
+        )
+    }
+
+    /// Pure parser for AppleSmartBattery IORegistry properties combined with an optional live SMC snapshot.
+    /// Exposed as a static helper for deterministic unit testing without live hardware.
+    public static func parseDetailedReading(
+        props: [String: Any],
+        liveSMC: SMCPowerSnapshot?,
+        useInstantCurrent: Bool
+    ) -> DetailedBatteryReading? {
         let compact: CompactBatteryReading
         if let live = liveSMC {
             let registryExternal = (props["ExternalConnected"] as? Bool) ?? false
@@ -86,7 +100,7 @@ public final class BatteryReader {
                 isCharging: live.amperageMilliAmps > 0
             )
         } else {
-            guard let voltage = extractInt64(props["Voltage"]) else {
+            guard let voltage = extractInt64(props["Voltage"]), voltage > 0 else {
                 return nil
             }
             let primaryCurrent = useInstantCurrent
@@ -126,15 +140,21 @@ public final class BatteryReader {
             return Double(raw) / 100.0
         }
 
-        // Time remaining in minutes (65535 means calculating / unavailable)
-        let rawTime: Int64?
-        if compact.isCharging {
-            rawTime = extractInt64(props["AvgTimeToFull"]) ?? extractInt64(props["TimeRemaining"])
+        // Time remaining in minutes (65535 means calculating / unavailable).
+        // Skip when idle (e.g., fully charged or negligible 1–2 mA noise).
+        let timeRemainingMinutes: Int?
+        if compact.direction == .idle {
+            timeRemainingMinutes = nil
         } else {
-            rawTime = extractInt64(props["AvgTimeToEmpty"]) ?? extractInt64(props["TimeRemaining"])
-        }
-        let timeRemainingMinutes: Int? = rawTime.flatMap { mins in
-            (mins > 0 && mins < 65_535) ? Int(mins) : nil
+            let rawTime: Int64?
+            if compact.direction == .charging {
+                rawTime = extractInt64(props["AvgTimeToFull"]) ?? extractInt64(props["TimeRemaining"])
+            } else {
+                rawTime = extractInt64(props["AvgTimeToEmpty"]) ?? extractInt64(props["TimeRemaining"])
+            }
+            timeRemainingMinutes = rawTime.flatMap { mins in
+                (mins > 0 && mins < 65_535) ? Int(mins) : nil
+            }
         }
 
         // Battery health (NominalChargeCapacity / DesignCapacity)
@@ -153,7 +173,10 @@ public final class BatteryReader {
         var adapterName: String?
         if let adapter = props["AdapterDetails"] as? [String: Any] {
             adapterWatts = extractInt64(adapter["Watts"]).map(Int.init)
-            adapterName = (adapter["Name"] as? String) ?? (adapter["Description"] as? String)
+            let rawName = (adapter["Name"] as? String) ?? (adapter["Description"] as? String)
+            if let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                adapterName = trimmed
+            }
         }
 
         var adapterInputWatts = liveSMC?.adapterInputWatts
@@ -270,7 +293,7 @@ public final class BatteryReader {
         return CFBooleanGetValue(flag)
     }
 
-    private func extractInt64(_ value: Any?) -> Int64? {
+    private static func extractInt64(_ value: Any?) -> Int64? {
         if let number = value as? NSNumber {
             return number.int64Value
         }

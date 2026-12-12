@@ -128,6 +128,8 @@ public final class SMCReader {
     private static let typeSI16 = fourCC("si16")
 
     private var connection: io_connect_t = 0
+    private var lastOpenAttemptUptime: TimeInterval = 0
+    private static let reopenBackoffSeconds: TimeInterval = 60
     private var isLittleEndian: Bool = {
         #if arch(arm64)
         return true
@@ -156,6 +158,24 @@ public final class SMCReader {
 
     /// Reads real-time battery voltage, current, and optional adapter/system power in watts.
     public func readPower(useInstantCurrent: Bool, includeSystemLoad: Bool = false) -> SMCPowerSnapshot? {
+        if connection == 0 {
+            attemptOpenIfAllowed()
+        }
+        if let snapshot = readPowerOnce(useInstantCurrent: useInstantCurrent, includeSystemLoad: includeSystemLoad) {
+            return snapshot
+        }
+
+        // If an existing connection stopped responding (e.g., after sleep/wake), reconnect once and retry.
+        if connection != 0 {
+            reopen()
+            return readPowerOnce(useInstantCurrent: useInstantCurrent, includeSystemLoad: includeSystemLoad)
+        }
+        return nil
+    }
+
+    // MARK: - Private
+
+    private func readPowerOnce(useInstantCurrent: Bool, includeSystemLoad: Bool) -> SMCPowerSnapshot? {
         guard connection != 0, let vKey = voltageKey else { return nil }
 
         let currentKey = useInstantCurrent
@@ -193,9 +213,19 @@ public final class SMCReader {
         )
     }
 
-    // MARK: - Private
+    private func attemptOpenIfAllowed() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastOpenAttemptUptime >= Self.reopenBackoffSeconds else { return }
+        open()
+    }
+
+    private func reopen() {
+        close()
+        open()
+    }
 
     private func open() {
+        lastOpenAttemptUptime = ProcessInfo.processInfo.systemUptime
         assert(MemoryLayout<KeyData>.stride == 80, "AppleSMC KeyData struct must be exactly 80 bytes")
         guard let matching = IOServiceMatching("AppleSMC") else { return }
         let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
@@ -228,6 +258,11 @@ public final class SMCReader {
             IOServiceClose(connection)
             connection = 0
         }
+        voltageKey = nil
+        instantCurrentKey = nil
+        averageCurrentKey = nil
+        adapterPowerKey = nil
+        systemLoadKey = nil
     }
 
     private func lookupKey(_ name: String, expectedType: UInt32, expectedSize: UInt32) -> CachedKey? {

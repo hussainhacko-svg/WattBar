@@ -2,6 +2,7 @@ import Foundation
 import ServiceManagement
 
 enum RefreshInterval: Int, CaseIterable {
+    case realtime = 1
     case fast = 2
     case balanced = 5
     case light = 10
@@ -9,6 +10,7 @@ enum RefreshInterval: Int, CaseIterable {
 
     var label: String {
         switch self {
+        case .realtime: return "1 second"
         case .fast: return "2 seconds"
         case .balanced: return "5 seconds (Recommended)"
         case .light: return "10 seconds"
@@ -18,12 +20,20 @@ enum RefreshInterval: Int, CaseIterable {
 
     var leewayMilliseconds: Int {
         switch self {
+        case .realtime: return 200
         case .fast: return 500
         case .balanced: return 1_000
         case .light: return 2_000
         case .ultraLight: return 5_000
         }
     }
+}
+
+enum LaunchAtLoginState: Equatable {
+    case unavailable
+    case disabled
+    case enabled
+    case requiresApproval
 }
 
 @MainActor
@@ -61,21 +71,32 @@ final class Preferences {
         Bundle.main.bundleURL.pathExtension == "app"
     }
 
-    var launchAtLoginEnabled: Bool {
-        guard isRunningFromAppBundle else { return false }
-        return SMAppService.mainApp.status == .enabled
+    var launchAtLoginState: LaunchAtLoginState {
+        guard isRunningFromAppBundle else { return .unavailable }
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            return .enabled
+        case .requiresApproval:
+            return .requiresApproval
+        case .notRegistered, .notFound:
+            return .disabled
+        @unknown default:
+            return .disabled
+        }
     }
 
-    func setLaunchAtLogin(_ enabled: Bool) {
-        guard isRunningFromAppBundle else { return }
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-        } catch {
-            // Silently ignore registration errors when unsigned or denied by system settings.
+    @discardableResult
+    func setLaunchAtLogin(_ enabled: Bool) throws -> LaunchAtLoginState {
+        guard isRunningFromAppBundle else { return .unavailable }
+        if enabled {
+            try SMAppService.mainApp.register()
+        } else {
+            try SMAppService.mainApp.unregister()
         }
+        return launchAtLoginState
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 }

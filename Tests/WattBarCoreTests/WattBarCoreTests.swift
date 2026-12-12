@@ -111,4 +111,138 @@ import Testing
     )
     #expect(decoded != nil)
     #expect(abs((decoded ?? 0) - 44.8) < 0.01)
+
+    // Non-finite and out-of-range floats are rejected
+    let nanBits = Float.nan.bitPattern
+    #expect(SMCDecoder.decodeFloat(
+        UInt8(nanBits & 0xFF),
+        UInt8((nanBits >> 8) & 0xFF),
+        UInt8((nanBits >> 16) & 0xFF),
+        UInt8((nanBits >> 24) & 0xFF)
+    ) == nil)
+
+    let hugeBits = Float(999.0).bitPattern
+    #expect(SMCDecoder.decodeFloat(
+        UInt8(hugeBits & 0xFF),
+        UInt8((hugeBits >> 8) & 0xFF),
+        UInt8((hugeBits >> 16) & 0xFF),
+        UInt8((hugeBits >> 24) & 0xFF)
+    ) == nil)
+}
+
+@Test func adapterDescriptionFormatting() {
+    #expect(
+        WattFormatter.adapterDescription(watts: 67, name: "67W USB-C Power Adapter")
+            == "Adapter: 67W USB-C Power Adapter"
+    )
+    #expect(
+        WattFormatter.adapterDescription(watts: 67, name: "USB-C Power Adapter")
+            == "Adapter: USB-C Power Adapter (67 W)"
+    )
+    #expect(
+        WattFormatter.adapterDescription(watts: nil, name: "MagSafe Charger")
+            == "Adapter: MagSafe Charger"
+    )
+    #expect(
+        WattFormatter.adapterDescription(watts: 96, name: "   ")
+            == "Adapter: 96 W connected"
+    )
+    #expect(
+        WattFormatter.adapterDescription(watts: nil, name: nil)
+            == "Adapter: Connected"
+    )
+}
+
+@Test func parseDetailedReadingPrefersLiveSMCAndMergesMetadata() {
+    let smc = SMCPowerSnapshot(
+        voltageMilliVolts: 12_500,
+        amperageMilliAmps: 2_400,
+        adapterInputWatts: 48.2,
+        systemLoadWatts: 18.0
+    )
+    let props: [String: Any] = [
+        "Voltage": 12_000,
+        "InstantAmperage": 500,
+        "ExternalConnected": true,
+        "FullyCharged": false,
+        "CurrentCapacity": 72,
+        "MaxCapacity": 100,
+        "CycleCount": 88,
+        "Temperature": 3145,
+        "AvgTimeToFull": 42,
+        "AvgTimeToEmpty": 65_535,
+        "DesignCapacity": 5_000,
+        "NominalChargeCapacity": 4_850,
+        "AdapterDetails": [
+            "Watts": 67,
+            "Name": "67W USB-C Power Adapter"
+        ]
+    ]
+
+    let detailed = BatteryReader.parseDetailedReading(
+        props: props,
+        liveSMC: smc,
+        useInstantCurrent: true
+    )
+
+    #expect(detailed != nil)
+    #expect(detailed?.compact.voltageMilliVolts == 12_500)
+    #expect(detailed?.compact.amperageMilliAmps == 2_400)
+    #expect(detailed?.compact.milliwatts == 30_000)
+    #expect(detailed?.compact.externalConnected == true)
+    #expect(detailed?.percentage == 72)
+    #expect(detailed?.cycleCount == 88)
+    #expect(detailed?.temperatureCelsius == 31.45)
+    #expect(detailed?.timeRemainingMinutes == 42)
+    #expect(detailed?.healthPercent == 97)
+    #expect(detailed?.adapterWatts == 67)
+    #expect(detailed?.adapterName == "67W USB-C Power Adapter")
+    #expect(detailed?.adapterInputWatts == 48.2)
+    #expect(detailed?.systemLoadWatts == 18.0)
+}
+
+@Test func parseDetailedReadingRegistryFallbackAndEdgeCases() {
+    let props: [String: Any] = [
+        "Voltage": 11_500,
+        "InstantAmperage": -1_500,
+        "Amperage": -1_200,
+        "ExternalConnected": false,
+        "IsCharging": false,
+        "AvgTimeToEmpty": 65_535, // calculating/unavailable -> nil
+        "Temperature": 25_000,    // out of sane range -> nil
+        "PowerTelemetryData": [
+            "SystemPowerIn": 0,
+            "SystemLoad": 14_250
+        ]
+    ]
+
+    let smoothed = BatteryReader.parseDetailedReading(
+        props: props,
+        liveSMC: nil,
+        useInstantCurrent: false
+    )
+    #expect(smoothed != nil)
+    #expect(smoothed?.compact.amperageMilliAmps == -1_200)
+    #expect(smoothed?.timeRemainingMinutes == nil)
+    #expect(smoothed?.temperatureCelsius == nil)
+    #expect(smoothed?.adapterInputWatts == 0.0)
+    #expect(smoothed?.systemLoadWatts == 14.25)
+
+    // Tiny noise (idle) suppresses timeRemainingMinutes even when raw value exists
+    let idleSMC = SMCPowerSnapshot(
+        voltageMilliVolts: 12_600,
+        amperageMilliAmps: 2,
+        adapterInputWatts: 0.0,
+        systemLoadWatts: nil
+    )
+    let idle = BatteryReader.parseDetailedReading(
+        props: ["AvgTimeToFull": 15, "FullyCharged": true],
+        liveSMC: idleSMC,
+        useInstantCurrent: true
+    )
+    #expect(idle?.compact.direction == .idle)
+    #expect(idle?.timeRemainingMinutes == nil)
+
+    // Missing/zero voltage in fallback path returns nil
+    #expect(BatteryReader.parseDetailedReading(props: [:], liveSMC: nil, useInstantCurrent: true) == nil)
 }

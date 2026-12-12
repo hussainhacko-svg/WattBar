@@ -164,4 +164,26 @@ public enum WattFormatter {
         }
         return "\(mins)m"
     }
+
+    public static func adapterDescription(watts: Int?, name: String?) -> String {
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = (trimmedName?.isEmpty == false) ? trimmedName : nil
+
+        if let cleanName {
+            if let watts, watts > 0 {
+                let lower = cleanName.lowercased()
+                let alreadyMentionsWatts = lower.contains("\(watts)w") || lower.contains("\(watts) w")
+                if alreadyMentionsWatts {
+                    return "Adapter: \(cleanName)"
+                }
+                return "Adapter: \(cleanName) (\(watts) W)"
+            }
+            return "Adapter: \(cleanName)"
+        }
+
+        if let watts, watts > 0 {
+            return "Adapter: \(watts) W connected"
+        }
+        return "Adapter: Connected"
+    }
 }

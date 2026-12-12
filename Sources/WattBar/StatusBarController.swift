@@ -179,7 +179,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             chargeParts.append("Battery: \(pct)%")
         }
         if let mins = details.timeRemainingMinutes {
-            let suffix = details.compact.isCharging ? "to full" : "remaining"
+            let suffix = details.compact.direction == .charging ? "to full" : "remaining"
             chargeParts.append("\(WattFormatter.durationString(minutes: mins)) \(suffix)")
         }
         if chargeParts.isEmpty {
@@ -190,11 +190,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         if details.compact.externalConnected {
-            if let adapterWatts = details.adapterWatts {
-                adapterDetailItem.title = "Adapter: \(adapterWatts) W connected"
-            } else {
-                adapterDetailItem.title = "Adapter: Connected"
-            }
+            adapterDetailItem.title = WattFormatter.adapterDescription(
+                watts: details.adapterWatts,
+                name: details.adapterName
+            )
             adapterDetailItem.isHidden = false
         } else {
             adapterDetailItem.isHidden = true
@@ -234,9 +233,24 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
         }
 
-        let canUseLoginItem = preferences.isRunningFromAppBundle
-        launchAtLoginItem.isEnabled = canUseLoginItem
-        launchAtLoginItem.state = preferences.launchAtLoginEnabled ? .on : .off
+        switch preferences.launchAtLoginState {
+        case .unavailable:
+            launchAtLoginItem.title = "Launch at Login (Requires .app)"
+            launchAtLoginItem.isEnabled = false
+            launchAtLoginItem.state = .off
+        case .disabled:
+            launchAtLoginItem.title = "Launch at Login"
+            launchAtLoginItem.isEnabled = true
+            launchAtLoginItem.state = .off
+        case .enabled:
+            launchAtLoginItem.title = "Launch at Login"
+            launchAtLoginItem.isEnabled = true
+            launchAtLoginItem.state = .on
+        case .requiresApproval:
+            launchAtLoginItem.title = "Launch at Login (Approve in Settings…)"
+            launchAtLoginItem.isEnabled = true
+            launchAtLoginItem.state = .mixed
+        }
     }
 
     // MARK: - Polling (Coalesced & Minimal Allocation)
@@ -301,14 +315,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         if let source = IOPSNotificationCreateRunLoopSource(callback, ptr)?.takeRetainedValue() {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             powerSourceRunLoopSource = source
         }
     }
 
     private func unregisterPowerSourceNotifications() {
         if let source = powerSourceRunLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             powerSourceRunLoopSource = nil
         }
         selfPointer = nil
@@ -399,7 +413,37 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func toggleLaunchAtLogin() {
-        preferences.setLaunchAtLogin(!preferences.launchAtLoginEnabled)
+        let currentState = preferences.launchAtLoginState
+        if currentState == .requiresApproval {
+            preferences.openLoginItemsSettings()
+            return
+        }
+
+        let targetEnabled = (currentState != .enabled)
+        do {
+            let newState = try preferences.setLaunchAtLogin(targetEnabled)
+            if newState == .requiresApproval {
+                preferences.openLoginItemsSettings()
+            }
+        } catch {
+            presentLaunchAtLoginError(error, enabling: targetEnabled)
+        }
+    }
+
+    private func presentLaunchAtLoginError(_ error: Error, enabling: Bool) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = enabling
+            ? "Could Not Enable Launch at Login"
+            : "Could Not Disable Launch at Login"
+        alert.informativeText = "\(error.localizedDescription)\n\nMake sure WattBar.app is installed in /Applications, or manage it in System Settings → General → Login Items."
+        alert.addButton(withTitle: "Open Login Items")
+        alert.addButton(withTitle: "OK")
+
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            preferences.openLoginItemsSettings()
+        }
     }
 
     @objc private func quitApp() {
