@@ -1,6 +1,36 @@
-# WattBar
+<p align="center">
+  <img src="assets/app-icon.png" width="128" height="128" alt="WattBar App Icon" />
+</p>
 
-Ultra-lightweight macOS menu bar utility written in pure Swift + AppKit + IOKit that displays live battery charging (`+44.8W`) and discharging (`-12.3W`) wattage with minimal CPU and RAM usage.
+<h1 align="center">WattBar</h1>
+
+<p align="center">
+  Ultra-lightweight macOS menu bar utility written in pure Swift + AppKit + IOKit that displays live battery charging (<code>+44.8W</code>) and discharging (<code>-12.3W</code>) wattage with minimal CPU and RAM usage.
+</p>
+
+## Preview
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/preview-charging.png" alt="WattBar charging in the macOS menu bar and dropdown" />
+      <br />
+      <sub><strong>Charging</strong> — live battery charge rate, adapter input, and system load</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/preview-discharging.png" alt="WattBar discharging in the macOS menu bar and dropdown" />
+      <br />
+      <sub><strong>Discharging</strong> — live power draw, time remaining, and battery health</sub>
+    </td>
+  </tr>
+</table>
+
+## Features
+
+- **Live menu bar wattage**: Shows signed battery power at a glance (`+44.8W` charging, `-12.3W` discharging, `0.0W` idle).
+- **On-demand power telemetry**: Click the menu bar readout to inspect voltage & current, live adapter input wattage, system load, battery percentage & time remaining, connected power adapter details, battery health, cycle count, and temperature.
+- **Configurable polling & reading modes**: Choose refresh intervals from `1 second` to `30 seconds` (`5 seconds` default) and switch between **Instantaneous** and **Smoothed** current readings.
+- **Native Launch at Login**: Toggle automatic startup directly from the menu bar dropdown when running `WattBar.app`.
 
 ## Efficiency Architecture
 
@@ -10,6 +40,11 @@ Ultra-lightweight macOS menu bar utility written in pure Swift + AppKit + IOKit 
 - **Zero unnecessary redraws**: Caches the last rendered menu bar string and skips updating `NSStatusItem` when the wattage text is unchanged.
 - **Pure ASCII menu bar text**: Uses monospaced-digit system font with `+` / `-` / `W` (no color emojis, avoiding mapping the Apple Color Emoji font atlas into RAM).
 - **Coalesced timer + sleep gating**: Uses `DispatchSourceTimer` with generous OS leeway, pauses completely on system or display sleep (`screensDidSleepNotification`), and updates instantly on charger plug/unplug via `IOPSNotificationCreateRunLoopSource`.
+
+## Requirements
+
+- macOS 13.0 (Ventura) or later
+- Swift 6.0+ (for building from source)
 
 ## Build & Run
 
