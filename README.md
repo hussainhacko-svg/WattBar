@@ -31,3 +31,20 @@ open /Applications/WattBar.app
 ```
 
 Once running from `WattBar.app`, you can enable **Launch at Login** directly from the menu bar dropdown.
+
+### Package Release (`.zip` & `.dmg`)
+```bash
+./scripts/package-release.sh
+```
+
+For signed & notarized distribution with a Developer ID certificate:
+```bash
+SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+NOTARY_PROFILE="your-notarytool-profile" \
+./scripts/package-release.sh
+```
+
+To regenerate the app icon (`Resources/AppIcon.icns`):
+```bash
+./scripts/generate-icon.swift
+```
