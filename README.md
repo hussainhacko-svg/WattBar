@@ -8,6 +8,10 @@
   Ultra-lightweight macOS menu bar utility written in pure Swift + AppKit + IOKit that displays live battery charging (<code>+44.8W</code>) and discharging (<code>-12.3W</code>) wattage with minimal CPU and RAM usage.
 </p>
 
+## What’s new in 1.1
+
+WattBar’s new icon pairs a white lightning bolt and power gauge with a black glass tile. The menu bar still shows live wattage, so you can see at a glance whether your Mac is charging or drawing battery power.
+
 ## Preview
 
 <table>
@@ -79,7 +83,7 @@ NOTARY_PROFILE="your-notarytool-profile" \
 ./scripts/package-release.sh
 ```
 
-To regenerate the app icon (`Resources/AppIcon.icns`):
+Regenerate the app icon (`Resources/AppIcon.icns`) and README preview (`assets/app-icon.png`) together.
 ```bash
 ./scripts/generate-icon.swift
 ```
