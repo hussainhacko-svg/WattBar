@@ -14,11 +14,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let titleAttributes: [NSAttributedString.Key: Any]
     private var lastRenderedTitle: String = ""
 
-    private var timer: DispatchSourceTimer?
+    private nonisolated(unsafe) var timer: DispatchSourceTimer?
     private var powerTransitionWorkItems: [DispatchWorkItem] = []
-    private var isPausedForSleep = false
-    private var powerSourceRunLoopSource: CFRunLoopSource?
-    private var selfPointer: UnsafeMutableRawPointer?
+    private var isSystemAsleep = false
+    private var isScreenAsleep = false
+    private var isPausedForSleep: Bool { isSystemAsleep || isScreenAsleep }
+    private var lastExternalConnected: Bool?
+    private nonisolated(unsafe) var powerSourceRunLoopSource: CFRunLoopSource?
 
     // Menu items reused in place to minimize allocations when opening the menu.
     private let statusHeaderItem = NSMenuItem(title: "Reading battery…", action: nil, keyEquivalent: "")
@@ -49,10 +51,22 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         configureMenu()
         statusItem.menu = menu
 
+        lastExternalConnected = reader.isExternalPowerConnected()
         registerPowerSourceNotifications()
         registerSleepWakeNotifications()
         updateCompactDisplay()
         startTimer()
+    }
+
+    deinit {
+        timer?.cancel()
+        timer = nil
+        if let source = powerSourceRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            CFRunLoopSourceInvalidate(source)
+            powerSourceRunLoopSource = nil
+        }
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     func shutdown() {
@@ -60,6 +74,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         cancelPowerTransitionRefreshes()
         unregisterPowerSourceNotifications()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NSStatusBar.system.removeStatusItem(statusItem)
     }
 
     // MARK: - Menu Setup
@@ -104,7 +119,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         instantItem.tag = 1
 
         let smoothedItem = NSMenuItem(
-            title: "Smoothed",
+            title: "Average",
             action: #selector(selectSmoothedMode),
             keyEquivalent: ""
         )
@@ -135,6 +150,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     // MARK: - NSMenuDelegate (Lazy Detail Refresh)
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        // User interaction proves both system and display are awake; self-heal if a wake
+        // notification was missed by macOS (e.g., external display or KVM transitions).
+        if isPausedForSleep || timer == nil {
+            isSystemAsleep = false
+            isScreenAsleep = false
+            startTimer()
+        }
+
         autoreleasepool {
             populateDetailedMenuItems()
             syncPreferenceCheckmarks()
@@ -143,7 +166,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func populateDetailedMenuItems() {
         guard let details = reader.readDetailed(useInstantCurrent: preferences.useInstantCurrent) else {
-            statusHeaderItem.title = "No Battery Detected"
+            renderTitle("--W")
+            statusHeaderItem.title = "Battery Reading Unavailable"
             powerDetailItem.isHidden = true
             systemPowerDetailItem.isHidden = true
             chargeDetailItem.isHidden = true
@@ -291,10 +315,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func renderTitle(_ newTitle: String) {
+        guard let button = statusItem.button else { return }
         // Avoid AppKit layout/WindowServer redraws when the text has not changed.
         guard newTitle != lastRenderedTitle else { return }
         lastRenderedTitle = newTitle
-        statusItem.button?.attributedTitle = NSAttributedString(
+        button.attributedTitle = NSAttributedString(
             string: newTitle,
             attributes: titleAttributes
         )
@@ -304,7 +329,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func registerPowerSourceNotifications() {
         let ptr = Unmanaged.passUnretained(self).toOpaque()
-        selfPointer = ptr
 
         let callback: IOPowerSourceCallbackType = { context in
             guard let context else { return }
@@ -323,14 +347,23 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func unregisterPowerSourceNotifications() {
         if let source = powerSourceRunLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            CFRunLoopSourceInvalidate(source)
             powerSourceRunLoopSource = nil
         }
-        selfPointer = nil
     }
 
     private func handlePowerSourceChange() {
         guard !isPausedForSleep else { return }
+
+        let currentExternal = reader.isExternalPowerConnected()
+        let didTransitionPowerSource = (lastExternalConnected != currentExternal)
+        lastExternalConnected = currentExternal
+
         updateCompactDisplay()
+
+        // IOPS notifications fire on routine 1% battery drops and time-remaining updates too.
+        // Only schedule the USB-PD ramp-up burst when external power actually attached or detached.
+        guard didTransitionPowerSource else { return }
 
         // USB-PD chargers take ~1-4 seconds after attach to negotiate voltage and ramp up current.
         // Schedule brief one-shot follow-up reads so live charging speed appears immediately.
@@ -358,40 +391,65 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(
             self,
-            selector: #selector(handleSleep),
+            selector: #selector(handleSystemSleep),
             name: NSWorkspace.willSleepNotification,
             object: nil
         )
         nc.addObserver(
             self,
-            selector: #selector(handleSleep),
+            selector: #selector(handleScreenSleep),
             name: NSWorkspace.screensDidSleepNotification,
             object: nil
         )
         nc.addObserver(
             self,
-            selector: #selector(handleWake),
+            selector: #selector(handleSystemWake),
             name: NSWorkspace.didWakeNotification,
             object: nil
         )
         nc.addObserver(
             self,
-            selector: #selector(handleWake),
+            selector: #selector(handleScreenWake),
             name: NSWorkspace.screensDidWakeNotification,
             object: nil
         )
     }
 
-    @objc private func handleSleep() {
-        isPausedForSleep = true
+    private func pausePolling() {
         stopTimer()
         cancelPowerTransitionRefreshes()
     }
 
-    @objc private func handleWake() {
-        isPausedForSleep = false
+    private func resumePollingIfAwake() {
+        guard !isPausedForSleep else { return }
+        lastExternalConnected = reader.isExternalPowerConnected()
         updateCompactDisplay()
-        startTimer()
+        if timer == nil {
+            startTimer()
+        }
+    }
+
+    @objc private func handleSystemSleep() {
+        isSystemAsleep = true
+        pausePolling()
+    }
+
+    @objc private func handleScreenSleep() {
+        isScreenAsleep = true
+        pausePolling()
+    }
+
+    @objc private func handleSystemWake() {
+        isSystemAsleep = false
+        reader.resetReconnectBackoff()
+        resumePollingIfAwake()
+    }
+
+    @objc private func handleScreenWake() {
+        isScreenAsleep = false
+        isSystemAsleep = false
+        reader.resetReconnectBackoff()
+        resumePollingIfAwake()
     }
 
     // MARK: - Actions
@@ -399,6 +457,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func selectRefreshInterval(_ sender: NSMenuItem) {
         guard let interval = RefreshInterval(rawValue: sender.tag) else { return }
         preferences.refreshInterval = interval
+        isSystemAsleep = false
+        isScreenAsleep = false
         startTimer()
     }
 
