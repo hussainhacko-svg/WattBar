@@ -246,3 +246,154 @@ import Testing
     // Missing/zero voltage in fallback path returns nil
     #expect(BatteryReader.parseDetailedReading(props: [:], liveSMC: nil, useInstantCurrent: true) == nil)
 }
+
+@Test func smcKeyDataCStructLayout() {
+    #expect(SMCReader.keyDataStride == 80)
+}
+
+@Test func smcReconnectGateBackoffAndReset() {
+    var gate = SMCReconnectGate(backoffSeconds: 60)
+    #expect(gate.canOpen(now: 10) == true)
+    #expect(gate.canReopen(now: 10) == true)
+
+    gate.recordOpenAttempt(now: 10)
+    #expect(gate.canOpen(now: 10) == false)
+    #expect(gate.canOpen(now: 69.9) == false)
+    #expect(gate.canOpen(now: 70.0) == true)
+    // First reopen on a live connection is still allowed before any prior reopen
+    #expect(gate.canReopen(now: 15) == true)
+
+    gate.recordReopenAttempt(now: 15)
+    #expect(gate.canReopen(now: 16) == false)
+    #expect(gate.canOpen(now: 16) == false)
+    #expect(gate.canReopen(now: 74.9) == false)
+    #expect(gate.canReopen(now: 75.0) == true)
+    #expect(gate.canOpen(now: 75.0) == true)
+
+    gate.reset()
+    #expect(gate.canOpen(now: 16) == true)
+    #expect(gate.canReopen(now: 16) == true)
+}
+
+@Test func formatterHandlesExtremeAndNonFiniteValuesSafely() {
+    #expect(WattFormatter.wattsOneDecimal(.nan) == "0.0 W")
+    #expect(WattFormatter.wattsOneDecimal(.infinity) == "0.0 W")
+    #expect(WattFormatter.wattsOneDecimal(-.infinity) == "0.0 W")
+    #expect(WattFormatter.wattsOneDecimal(1e30) == "10000.0 W")
+    #expect(WattFormatter.durationString(minutes: -15) == "0m")
+
+    let minReading = CompactBatteryReading(
+        voltageMilliVolts: Int64.min,
+        amperageMilliAmps: Int64.min,
+        externalConnected: false,
+        isCharging: false
+    )
+    let minFormatted = WattFormatter.voltageAndCurrent(for: minReading)
+    #expect(minFormatted.contains(" V  ·  -"))
+    #expect(minFormatted.hasSuffix(" A"))
+
+    let maxReading = CompactBatteryReading(
+        voltageMilliVolts: Int64.max,
+        amperageMilliAmps: Int64.max,
+        externalConnected: true,
+        isCharging: true
+    )
+    let maxFormatted = WattFormatter.voltageAndCurrent(for: maxReading)
+    #expect(maxFormatted.contains(" V  ·  +"))
+    #expect(maxFormatted.hasSuffix(" A"))
+}
+
+@Test func parseDetailedReadingRejectsCorruptTelemetryAndExtremeRatios() {
+    // Out-of-range voltage returns nil
+    #expect(BatteryReader.parseDetailedReading(props: ["Voltage": 0], liveSMC: nil, useInstantCurrent: true) == nil)
+    #expect(BatteryReader.parseDetailedReading(props: ["Voltage": 1_000], liveSMC: nil, useInstantCurrent: true) == nil)
+    #expect(BatteryReader.parseDetailedReading(props: ["Voltage": 100_000], liveSMC: nil, useInstantCurrent: true) == nil)
+    #expect(BatteryReader.parseDetailedReading(props: ["Voltage": true], liveSMC: nil, useInstantCurrent: true) == nil)
+
+    // Extreme capacity ratios clamp safely without Int overflow, corrupt currents fall back,
+    // out-of-range telemetry/adapter/cycle values and booleans are rejected.
+    let props: [String: Any] = [
+        "Voltage": 12_000,
+        "InstantAmperage": Int64.min,
+        "Amperage": -1_500,
+        "CurrentCapacity": Int64.max,
+        "MaxCapacity": 1,
+        "NominalChargeCapacity": Int64.max,
+        "DesignCapacity": 1,
+        "CycleCount": true,
+        "AdapterDetails": [
+            "Watts": 999_999,
+            "Name": "Corrupt Adapter"
+        ],
+        "PowerTelemetryData": [
+            "SystemPowerIn": Int64.max,
+            "SystemLoad": 999_999_999
+        ]
+    ]
+
+    let parsed = BatteryReader.parseDetailedReading(
+        props: props,
+        liveSMC: nil,
+        useInstantCurrent: true
+    )
+    #expect(parsed != nil)
+    #expect(parsed?.compact.amperageMilliAmps == -1_500)
+    #expect(parsed?.percentage == 100)
+    #expect(parsed?.healthPercent == 100)
+    #expect(parsed?.cycleCount == nil)
+    #expect(parsed?.adapterWatts == nil)
+    #expect(parsed?.adapterInputWatts == nil)
+    #expect(parsed?.systemLoadWatts == nil)
+}
+
+// Recent macOS versions nest capacity values in BatteryData and omit Temperature.
+@Test func healthIsReadFromNestedBatteryData() {
+    let detailed = BatteryReader.parseDetailedReading(
+        props: [
+            "CycleCount": 10,
+            "BatteryData": ["DesignCapacity": 5_000, "NominalChargeCapacity": 4_600]
+        ],
+        liveSMC: SMCPowerSnapshot(
+            voltageMilliVolts: 12_355, amperageMilliAmps: -383, adapterInputWatts: 0, systemLoadWatts: 4
+        ),
+        useInstantCurrent: true
+    )
+    #expect(detailed?.healthPercent == 92)
+}
+
+@Test func temperatureFallsBackToSMCSensor() {
+    func temperature(props: [String: Any], sensor: Double?) -> Double? {
+        BatteryReader.parseDetailedReading(
+            props: props,
+            liveSMC: SMCPowerSnapshot(
+                voltageMilliVolts: 12_355, amperageMilliAmps: -383, adapterInputWatts: 0,
+                systemLoadWatts: 4, temperatureCelsius: sensor
+            ),
+            useInstantCurrent: true
+        )?.temperatureCelsius
+    }
+    #expect(temperature(props: [:], sensor: 30.1) == 30.1)
+    #expect(temperature(props: ["Temperature": 3145], sensor: 30.1) == 31.45)
+    #expect(temperature(props: [:], sensor: 0) == nil)
+    #expect(temperature(props: [:], sensor: 200) == nil)
+}
+
+@Test func averageCurrentIsMeanOfRecentSamples() {
+    var averager = CurrentAverager(windowSeconds: 60)
+    #expect(averager.add(-200, externalConnected: false, now: 0) == -200)
+    #expect(averager.add(-400, externalConnected: false, now: 5) == -300)
+    #expect(averager.add(-900, externalConnected: false, now: 10) == -500)
+}
+
+@Test func averageCurrentDropsSamplesOlderThanWindow() {
+    var averager = CurrentAverager(windowSeconds: 60)
+    _ = averager.add(-1_000, externalConnected: false, now: 0)
+    _ = averager.add(-200, externalConnected: false, now: 30)
+    #expect(averager.add(-400, externalConnected: false, now: 61) == -300)
+}
+
+@Test func averageCurrentRestartsWhenAdapterChanges() {
+    var averager = CurrentAverager(windowSeconds: 60)
+    _ = averager.add(-1_000, externalConnected: false, now: 0)
+    #expect(averager.add(3_000, externalConnected: true, now: 5) == 3_000)
+}

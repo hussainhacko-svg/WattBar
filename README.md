@@ -5,7 +5,7 @@
 <h1 align="center">WattBar</h1>
 
 <p align="center">
-  Ultra-lightweight macOS menu bar utility written in pure Swift + AppKit + IOKit that displays live battery charging (<code>+44.8W</code>) and discharging (<code>-12.3W</code>) wattage with minimal CPU and RAM usage.
+  Ultra-lightweight macOS menu bar utility written in Swift with AppKit, IOKit, and a small C interface that displays live battery charging (<code>+44.8W</code>) and discharging (<code>-12.3W</code>) wattage with minimal CPU and RAM usage.
 </p>
 
 ## What’s new in 1.1
@@ -33,13 +33,13 @@ WattBar’s new icon pairs a white lightning bolt and power gauge with a black g
 
 - **Live menu bar wattage**: Shows signed battery power at a glance (`+44.8W` charging, `-12.3W` discharging, `0.0W` idle).
 - **On-demand power telemetry**: Click the menu bar readout to inspect voltage & current, live adapter input wattage, system load, battery percentage & time remaining, connected power adapter details, battery health, cycle count, and temperature.
-- **Configurable polling & reading modes**: Choose refresh intervals from `1 second` to `30 seconds` (`5 seconds` default) and switch between **Instantaneous** and **Smoothed** current readings.
+- **Configurable polling & reading modes**: Choose refresh intervals from `1 second` to `30 seconds` (`5 seconds` default) and switch between **Instantaneous** and **Average** (rolling mean of up to the last 60 seconds) current readings. If neither reading is available, WattBar shows `--W`.
 - **Native Launch at Login**: Toggle automatic startup directly from the menu bar dropdown when running `WattBar.app`.
 
 ## Efficiency Architecture
 
 - **Pure AppKit, no SwiftUI / Combine**: Avoids SwiftUI runtime and view-graph memory overhead.
-- **Real-time `AppleSMC` polling (zero heap allocations)**: Background ticks read live hardware voltage (`B0AV`), current (`B0AC` / `B0IV`), and adapter input power (`PDTR`) directly from `AppleSMC` using stack-allocated 80-byte structs — updating every second instead of waiting on `AppleSmartBattery`'s ~60-second IORegistry cache.
+- **AppleSMC polling**: WattBar reads voltage (`B0AV`), current (`B0AC` / `B0IV`), and adapter input power (`PDTR`) at the selected interval using fixed-size 80-byte request and response structures. If input is negligible or unavailable, it checks the battery registry for a connected adapter.
 - **Persistent `AppleSmartBattery` fallback & lazy dropdown details**: Battery percentage, time remaining, rated adapter wattage, health, cycle count, and temperature are only queried when you click the menu bar item (`NSMenuDelegate.menuNeedsUpdate`).
 - **Zero unnecessary redraws**: Caches the last rendered menu bar string and skips updating `NSStatusItem` when the wattage text is unchanged.
 - **Pure ASCII menu bar text**: Uses monospaced-digit system font with `+` / `-` / `W` (no color emojis, avoiding mapping the Apple Color Emoji font atlas into RAM).

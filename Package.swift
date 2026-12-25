@@ -11,7 +11,11 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CSMC"
+        ),
+        .target(
             name: "WattBarCore",
+            dependencies: ["CSMC"],
             linkerSettings: [
                 .linkedFramework("IOKit"),
                 .linkedFramework("CoreFoundation")

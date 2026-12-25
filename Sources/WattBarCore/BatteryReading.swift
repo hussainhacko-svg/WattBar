@@ -136,13 +136,15 @@ public enum WattFormatter {
     }
 
     public static func voltageAndCurrent(for reading: CompactBatteryReading) -> String {
-        let voltsTenths = (abs(reading.voltageMilliVolts) + 5) / 10 // hundredths of a volt
-        let vWhole = voltsTenths / 100
-        let vFrac = voltsTenths % 100
+        let vMag = reading.voltageMilliVolts.magnitude
+        let voltsHundredths = (vMag / 10) + ((vMag % 10) >= 5 ? 1 : 0)
+        let vWhole = voltsHundredths / 100
+        let vFrac = voltsHundredths % 100
         let vFracStr = vFrac < 10 ? "0\(vFrac)" : "\(vFrac)"
 
         let ampsSign = reading.amperageMilliAmps > 0 ? "+" : (reading.amperageMilliAmps < 0 ? "-" : "")
-        let ampsHundredths = (abs(reading.amperageMilliAmps) + 5) / 10
+        let aMag = reading.amperageMilliAmps.magnitude
+        let ampsHundredths = (aMag / 10) + ((aMag % 10) >= 5 ? 1 : 0)
         let aWhole = ampsHundredths / 100
         let aFrac = ampsHundredths % 100
         let aFracStr = aFrac < 10 ? "0\(aFrac)" : "\(aFrac)"
@@ -151,14 +153,16 @@ public enum WattFormatter {
     }
 
     public static func wattsOneDecimal(_ watts: Double) -> String {
-        let clamped = max(0.0, watts)
+        guard watts.isFinite else { return "0.0 W" }
+        let clamped = min(max(0.0, watts), 10_000.0)
         let deciwatts = Int((clamped * 10.0).rounded())
         return "\(deciwatts / 10).\(deciwatts % 10) W"
     }
 
     public static func durationString(minutes: Int) -> String {
-        let hours = minutes / 60
-        let mins = minutes % 60
+        let safeMinutes = max(0, minutes)
+        let hours = safeMinutes / 60
+        let mins = safeMinutes % 60
         if hours > 0 {
             return "\(hours)h \(mins)m"
         }
